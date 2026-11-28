@@ -9,12 +9,12 @@ from flask import Flask, jsonify
 
 TOKEN = os.getenv("TOKEN")
 CHANNEL_ID = 1576027663728902384
-PORT = int(os.getenv("PORT", "10000"))
 
-# Petite page web pour vérifier que le service est démarré.
-web_app = Flask(__name__)
+# Canner démarre l'application avec Gunicorn via main:app.
+app = Flask(__name__)
 
-@web_app.get("/")
+
+@app.get("/")
 def home():
     return """
     <!doctype html>
@@ -22,22 +22,23 @@ def home():
       <head><meta charset="utf-8"><title>Calendrier Bot</title></head>
       <body style="font-family:Arial;background:#111827;color:white;text-align:center;padding:60px">
         <h1>🎄 Calendrier Bot</h1>
-        <p>Le service web fonctionne.</p>
-        <p>État du bot Discord : <strong>vérifie /health</strong></p>
+        <p>Le site fonctionne.</p>
+        <p>Consulte /health pour vérifier le bot Discord.</p>
       </body>
     </html>
     """
 
-@web_app.get("/health")
-def health():
-    return jsonify({"status": "online", "service": "Calendrier Bot"})
-
-def run_web():
-    web_app.run(host="0.0.0.0", port=PORT, use_reloader=False)
-
 
 intents = discord.Intents.default()
 bot = commands.Bot(command_prefix="!", intents=intents)
+
+
+@app.get("/health")
+def health():
+    return jsonify({
+        "service": "online",
+        "discord_bot": "online" if bot.is_ready() else "starting_or_offline"
+    })
 
 
 @bot.event
@@ -61,7 +62,6 @@ async def calendrier(
     role: discord.Role,
     image: discord.Attachment
 ):
-    # La commande est réservée aux administrateurs.
     if not interaction.user.guild_permissions.administrator:
         await interaction.response.send_message(
             "❌ Tu dois être administrateur pour utiliser cette commande.",
@@ -116,10 +116,15 @@ async def calendrier(
         )
 
 
-if __name__ == "__main__":
+def start_discord_bot():
     if not TOKEN:
-        raise RuntimeError("La variable d'environnement TOKEN est absente.")
-
-    # Le serveur web tourne en parallèle du bot Discord.
-    threading.Thread(target=run_web, daemon=True).start()
+        print("ERREUR : la variable d'environnement TOKEN est absente.")
+        return
     bot.run(TOKEN)
+
+
+# Le bot doit aussi démarrer lorsque Canner charge main:app avec Gunicorn.
+if TOKEN:
+    threading.Thread(target=start_discord_bot, daemon=True, name="discord-bot").start()
+else:
+    print("ERREUR : ajoute TOKEN dans les variables d'environnement de Canner.")
