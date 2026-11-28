@@ -10,7 +10,6 @@ from flask import Flask, jsonify
 TOKEN = os.getenv("TOKEN")
 CHANNEL_ID = 1576027663728902384
 
-# Canner démarre l'application avec Gunicorn via main:app.
 app = Flask(__name__)
 
 
@@ -41,6 +40,84 @@ def health():
     })
 
 
+class ClaimRewardButton(discord.ui.DynamicItem[discord.ui.Button], template=r"claim_reward:(?P<role_id>[0-9]+)"):
+    """Bouton persistant : le rôle à attribuer est enregistré dans son custom_id."""
+
+    def __init__(self, role_id: int):
+        self.role_id = role_id
+        super().__init__(
+            discord.ui.Button(
+                label="🎁 Récupérer ma récompense",
+                style=discord.ButtonStyle.success,
+                custom_id=f"claim_reward:{role_id}"
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["role_id"]))
+
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message(
+                "❌ Cette récompense peut seulement être récupérée dans le serveur.",
+                ephemeral=True
+            )
+            return
+
+        role = interaction.guild.get_role(self.role_id)
+        if role is None:
+            await interaction.response.send_message(
+                "❌ Le rôle associé à cette récompense n'existe plus.",
+                ephemeral=True
+            )
+            return
+
+        member = interaction.user
+        if role in member.roles:
+            await interaction.response.send_message(
+                "Tu as déjà récupéré cette récompense ! 🎉",
+                ephemeral=True
+            )
+            return
+
+        me = interaction.guild.me
+        if me is None or not me.guild_permissions.manage_roles:
+            await interaction.response.send_message(
+                "❌ Le bot n'a pas la permission **Gérer les rôles**.",
+                ephemeral=True
+            )
+            return
+
+        if role >= me.top_role:
+            await interaction.response.send_message(
+                "❌ Je ne peux pas attribuer ce rôle : place mon rôle au-dessus du rôle de récompense dans la hiérarchie Discord.",
+                ephemeral=True
+            )
+            return
+
+        try:
+            await member.add_roles(role, reason="Récompense récupérée avec le calendrier de l'avent")
+            await interaction.response.send_message(
+                f"🎉 Félicitations ! Tu as récupéré ta récompense : **{role.name}**.",
+                ephemeral=True
+            )
+        except discord.Forbidden:
+            await interaction.response.send_message(
+                "❌ Discord m'empêche d'ajouter ce rôle. Vérifie ma permission **Gérer les rôles** et ma position dans la hiérarchie.",
+                ephemeral=True
+            )
+        except discord.HTTPException:
+            await interaction.response.send_message(
+                "❌ Une erreur Discord est survenue. Réessaie dans quelques instants.",
+                ephemeral=True
+            )
+
+
+# Permet aux boutons déjà publiés de continuer à fonctionner après un redémarrage.
+bot.add_dynamic_items(ClaimRewardButton)
+
+
 @bot.event
 async def on_ready():
     try:
@@ -53,7 +130,7 @@ async def on_ready():
 @bot.tree.command(name="calendrier", description="Publier une récompense du calendrier")
 @app_commands.describe(
     recompense="Décris la récompense à gagner",
-    role="Rôle associé à la récompense",
+    role="Rôle attribué automatiquement quand un membre récupère la récompense",
     image="Téléverse l'image de la récompense"
 )
 async def calendrier(
@@ -90,14 +167,17 @@ async def calendrier(
         color=discord.Color.from_rgb(40, 120, 85),
         timestamp=datetime.now(timezone.utc)
     )
-    embed.add_field(name="🎭 Rôle à ajouter", value=role.mention, inline=False)
     embed.set_image(url=image.url)
     embed.set_footer(text=f"Publié par {interaction.user.display_name}")
+
+    view = discord.ui.View(timeout=None)
+    view.add_item(ClaimRewardButton(role.id))
 
     try:
         await channel.send(
             content=f"🎄 **Nouvelle récompense !** {role.mention}",
             embed=embed,
+            view=view,
             allowed_mentions=discord.AllowedMentions(roles=True)
         )
         await interaction.response.send_message(
@@ -123,7 +203,6 @@ def start_discord_bot():
     bot.run(TOKEN)
 
 
-# Le bot doit aussi démarrer lorsque Canner charge main:app avec Gunicorn.
 if TOKEN:
     threading.Thread(target=start_discord_bot, daemon=True, name="discord-bot").start()
 else:
