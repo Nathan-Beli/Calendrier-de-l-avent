@@ -40,22 +40,27 @@ def health():
     })
 
 
-class ClaimRewardButton(discord.ui.DynamicItem[discord.ui.Button], template=r"claim_reward:(?P<role_id>[0-9]+)"):
-    """Bouton persistant : le rôle à attribuer est enregistré dans son custom_id."""
+class ClaimRewardButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"claim_reward:(?P<role_ids>[0-9]+(?:,[0-9]+){0,3})"
+):
+    """Bouton persistant : jusqu'à quatre rôles sont stockés dans son custom_id."""
 
-    def __init__(self, role_id: int):
-        self.role_id = role_id
+    def __init__(self, role_ids: list[int]):
+        self.role_ids = role_ids
+        ids_text = ",".join(str(role_id) for role_id in role_ids)
         super().__init__(
             discord.ui.Button(
                 label="🎁 Récupérer ma récompense",
                 style=discord.ButtonStyle.success,
-                custom_id=f"claim_reward:{role_id}"
+                custom_id=f"claim_reward:{ids_text}"
             )
         )
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
-        return cls(int(match["role_id"]))
+        role_ids = [int(value) for value in match["role_ids"].split(",")]
+        return cls(role_ids)
 
     async def callback(self, interaction: discord.Interaction):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
@@ -65,18 +70,22 @@ class ClaimRewardButton(discord.ui.DynamicItem[discord.ui.Button], template=r"cl
             )
             return
 
-        role = interaction.guild.get_role(self.role_id)
-        if role is None:
+        member = interaction.user
+        roles = [interaction.guild.get_role(role_id) for role_id in self.role_ids]
+
+        if any(role is None for role in roles):
             await interaction.response.send_message(
-                "❌ Le rôle associé à cette récompense n'existe plus.",
+                "❌ Un des rôles associés à cette récompense n'existe plus.",
                 ephemeral=True
             )
             return
 
-        member = interaction.user
-        if role in member.roles:
+        roles = [role for role in roles if role is not None]
+        missing_roles = [role for role in roles if role not in member.roles]
+
+        if not missing_roles:
             await interaction.response.send_message(
-                "Tu as déjà récupéré cette récompense ! 🎉",
+                "Tu as déjà récupéré tous les rôles de cette récompense ! 🎉",
                 ephemeral=True
             )
             return
@@ -89,22 +98,26 @@ class ClaimRewardButton(discord.ui.DynamicItem[discord.ui.Button], template=r"cl
             )
             return
 
-        if role >= me.top_role:
+        if any(role >= me.top_role for role in missing_roles):
             await interaction.response.send_message(
-                "❌ Je ne peux pas attribuer ce rôle : place mon rôle au-dessus du rôle de récompense dans la hiérarchie Discord.",
+                "❌ Je ne peux pas attribuer un des rôles : place mon rôle au-dessus de tous les rôles de récompense dans la hiérarchie Discord.",
                 ephemeral=True
             )
             return
 
         try:
-            await member.add_roles(role, reason="Récompense récupérée avec le calendrier de l'avent")
+            await member.add_roles(
+                *missing_roles,
+                reason="Récompense récupérée avec le calendrier de l'avent"
+            )
+            role_names = ", ".join(f"**{role.name}**" for role in missing_roles)
             await interaction.response.send_message(
-                f"🎉 Félicitations ! Tu as récupéré ta récompense : **{role.name}**.",
+                f"🎉 Félicitations ! Tu as récupéré ta récompense : {role_names}.",
                 ephemeral=True
             )
         except discord.Forbidden:
             await interaction.response.send_message(
-                "❌ Discord m'empêche d'ajouter ce rôle. Vérifie ma permission **Gérer les rôles** et ma position dans la hiérarchie.",
+                "❌ Discord m'empêche d'ajouter ces rôles. Vérifie ma permission **Gérer les rôles** et ma position dans la hiérarchie.",
                 ephemeral=True
             )
         except discord.HTTPException:
@@ -114,7 +127,7 @@ class ClaimRewardButton(discord.ui.DynamicItem[discord.ui.Button], template=r"cl
             )
 
 
-# Permet aux boutons déjà publiés de continuer à fonctionner après un redémarrage.
+# Les boutons déjà publiés continuent de fonctionner après un redémarrage.
 bot.add_dynamic_items(ClaimRewardButton)
 
 
@@ -130,14 +143,20 @@ async def on_ready():
 @bot.tree.command(name="calendrier", description="Publier une récompense du calendrier")
 @app_commands.describe(
     recompense="Décris la récompense à gagner",
-    role="Rôle attribué automatiquement quand un membre récupère la récompense",
-    image="Téléverse l'image de la récompense"
+    role="Premier rôle attribué quand un membre récupère la récompense",
+    image="Téléverse l'image de la récompense",
+    role_2="Deuxième rôle (facultatif)",
+    role_3="Troisième rôle (facultatif)",
+    role_4="Quatrième rôle (facultatif)"
 )
 async def calendrier(
     interaction: discord.Interaction,
     recompense: str,
     role: discord.Role,
-    image: discord.Attachment
+    image: discord.Attachment,
+    role_2: discord.Role = None,
+    role_3: discord.Role = None,
+    role_4: discord.Role = None
 ):
     if not interaction.user.guild_permissions.administrator:
         await interaction.response.send_message(
@@ -161,6 +180,10 @@ async def calendrier(
         )
         return
 
+    selected_roles = [selected for selected in (role, role_2, role_3, role_4) if selected is not None]
+    # Retire les doublons si le même rôle a été choisi plusieurs fois.
+    selected_roles = list({selected.id: selected for selected in selected_roles}.values())
+
     embed = discord.Embed(
         title="🎁 Calendrier de l'avent",
         description=recompense,
@@ -171,11 +194,12 @@ async def calendrier(
     embed.set_footer(text=f"Publié par {interaction.user.display_name}")
 
     view = discord.ui.View(timeout=None)
-    view.add_item(ClaimRewardButton(role.id))
+    view.add_item(ClaimRewardButton([selected.id for selected in selected_roles]))
 
     try:
+        role_mentions = " ".join(selected.mention for selected in selected_roles)
         await channel.send(
-            content=f"🎄 **Nouvelle récompense !** {role.mention}",
+            content=f"🎄 **Nouvelle récompense !** {role_mentions}",
             embed=embed,
             view=view,
             allowed_mentions=discord.AllowedMentions(roles=True)
