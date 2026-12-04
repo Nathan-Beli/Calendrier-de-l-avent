@@ -197,12 +197,10 @@ async def calendrier(
     view.add_item(ClaimRewardButton([selected.id for selected in selected_roles]))
 
     try:
-        role_mentions = " ".join(selected.mention for selected in selected_roles)
         await channel.send(
-            content=f"🎄 **Nouvelle récompense !** {role_mentions}",
+            content="🎄 **Nouvelle récompense !**",
             embed=embed,
-            view=view,
-            allowed_mentions=discord.AllowedMentions(roles=True)
+            view=view
         )
         await interaction.response.send_message(
             f"✅ La récompense a été publiée dans {channel.mention} !",
